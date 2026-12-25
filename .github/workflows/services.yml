@@ -1,0 +1,64 @@
+name: services
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # builds every service
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.find.outputs.services }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the diff needs history
+      - run: bash .github/scripts/changed-services-test.sh
+      - id: find
+        env:
+          # on a pull request HEAD is the merge commit, so its first parent is the target branch
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          services=$(bash .github/scripts/changed-services.sh "$BASE")
+          echo "services=$services" | tee -a "$GITHUB_OUTPUT"
+
+  image:
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false # one broken service must not stop the others
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    concurrency: # a newer push replaces an older build of the same service
+      group: image-${{ matrix.service }}-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/$SERVICE" # GHCR names must be lowercase
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build -f "services/$SERVICE/Dockerfile" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$image:latest" -t "$image:$GITHUB_SHA" .
+      - name: Push to GHCR
+        if: github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$IMAGE"
