@@ -12,7 +12,7 @@ func main() {
 	mux.HandleFunc("/ping", ping.Handler("ping-a"))
 
 	addr := ":8081"
-	log.Printf("ping-a listening on %s", addr)
+	log.Printf("ping-a listening on %s now", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatal(err)
 	}
